@@ -1,0 +1,83 @@
+#version 450
+
+// Full-Resolution Depth/Normal/Category Edge-Stopping Bilateral Upsample + Energy-Conserving Composite
+// Composites half-res ray-queried reflections cleanly onto vehicle paint, glass, and wet asphalt
+// with zero edge bleeding across car silhouettes or dry/wet road transitions.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D rtRawIn;
+layout(set = 0, binding = 1) uniform sampler2D hdrDepth;
+layout(set = 0, binding = 2) uniform sampler2D rtNormalRough;
+layout(set = 0, binding = 3) uniform sampler2D rtReflParams;
+layout(rgba16f, set = 0, binding = 4) uniform image2D hdrColorIO;
+
+layout(push_constant) uniform CompPC {
+    uint fullW;
+    uint fullH;
+    uint rtW;
+    uint rtH;
+} pc;
+
+void main() {
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    if (pix.x >= int(pc.fullW) || pix.y >= int(pc.fullH)) return;
+
+    vec4 rp0 = texelFetch(rtReflParams, pix, 0);
+    if (rp0.a < 0.5) return;
+
+    vec4 nr0 = texelFetch(rtNormalRough, pix, 0);
+    float d0 = texelFetch(hdrDepth, pix, 0).r;
+    if (d0 <= 0.000001) return;
+
+    vec3 n0 = normalize(nr0.xyz);
+    float rough0 = clamp(nr0.w, 0.02, 0.90);
+    float cat0 = rp0.a;
+
+    ivec2 rtMax = ivec2(int(pc.rtW) - 1, int(pc.rtH) - 1);
+    ivec2 fullMax = ivec2(int(pc.fullW) - 1, int(pc.fullH) - 1);
+    ivec2 rtCenter = clamp(pix / 2, ivec2(0), rtMax);
+
+    // Mirror water / glass / clearcoat: crisp 3x3 edge-stopping filter; damp/brushed: smoother 5x5 bilateral
+    int radius = (rough0 < 0.09) ? 1 : 2;
+    float spatialSigma = (radius == 1) ? 0.55 : 0.28;
+
+    vec3 accum = vec3(0.0);
+    float wSum = 0.0;
+
+    for (int dy = -radius; dy <= radius; ++dy) {
+        for (int dx = -radius; dx <= radius; ++dx) {
+            ivec2 tc = clamp(rtCenter + ivec2(dx, dy), ivec2(0), rtMax);
+            vec4 raw = texelFetch(rtRawIn, tc, 0);
+            if (raw.a <= 0.0001) continue;
+
+            // Match center normal, depth, and reflection category at tap's full-res footprint
+            ivec2 fc = clamp(tc * 2, ivec2(0), fullMax);
+            vec4 tapRp = texelFetch(rtReflParams, fc, 0);
+            if (abs(tapRp.a - cat0) > 0.4) {
+                // Check neighbor in 2x2 block in case half-res picked an adjacent pixel
+                fc = clamp(tc * 2 + ivec2(1, 1), ivec2(0), fullMax);
+                tapRp = texelFetch(rtReflParams, fc, 0);
+                if (abs(tapRp.a - cat0) > 0.4) continue;
+            }
+
+            vec3 tapN = normalize(texelFetch(rtNormalRough, fc, 0).xyz);
+            float tapD = texelFetch(hdrDepth, fc, 0).r;
+
+            float wNorm  = pow(max(dot(n0, tapN), 0.0), (cat0 > 1.5) ? 24.0 : 12.0);
+            float relD   = abs(d0 - tapD) / max(d0 * 0.085, 0.00025);
+            float wDepth = exp(-relD * relD);
+            float wSpat  = exp(-float(dx * dx + dy * dy) * spatialSigma);
+            float w = wNorm * wDepth * wSpat;
+
+            accum += raw.rgb * w;
+            wSum += w;
+        }
+    }
+
+    vec3 refl = (wSum > 1e-4) ? (accum / wSum) : texelFetch(rtRawIn, rtCenter, 0).rgb;
+
+    vec4 hdr = imageLoad(hdrColorIO, pix);
+    hdr.rgb += refl * rp0.rgb;
+    imageStore(hdrColorIO, pix, hdr);
+}

@@ -2,7 +2,7 @@
 
 [Experiment overview](./README.md) · [Full assignment](./Prompt.md)
 
-The table below records independent checks on clean source copies. See the [Astra report](./Astra/ROUND2.md) and [driver study](./Astra/AI.md) for model-reported results. Raw captures and logs referenced there remain local. A dash means **unverified**. Use **N/A** only for a condition that cannot apply, and explain why. Keep model-reported measurements separate from independent reruns.
+The table below records independent checks on clean source copies. See the [Astra report](./Astra/ROUND2.md), [Astra driver study](./Astra/AI.md) and [Neon report](./Neon/ROUND2.md) for model-reported results. Raw captures and logs referenced there remain local. A dash means **unverified**. Use **N/A** only for a condition that cannot apply, and explain why. Keep model-reported measurements separate from independent reruns.
 
 ## Build and gameplay checks
 
@@ -12,7 +12,7 @@ The table below records independent checks on clean source copies. See the [Astr
 | Halcyon Ridge | — | — | — | — | — | — | — |
 | Kromka | — | — | — | — | — | — | — |
 | Costa Veloce | — | — | — | — | — | — | — |
-| Solaris Corsa | — | — | — | — | — | — | — |
+| Solaris Corsa | Pass | Pass | 35 / 35 | Pass (simulation) | Pass (simulation) | Selection logic only | — |
 
 For each game, record the tested revision, Windows version, MSVC and Vulkan SDK versions, hardware, driver and any manual changes. Start with clean output directories. Run the following in that game's folder.
 

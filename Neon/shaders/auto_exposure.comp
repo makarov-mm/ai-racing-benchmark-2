@@ -1,0 +1,84 @@
+#version 450
+
+// Single workgroup (16x16 = 256 threads) computes:
+//   1. Log-average HDR luminance & smooth temporal exposure adaptation
+//   2. GPU-only 5x5 depth-buffer sun occlusion probe & temporal smoothing for Lens Flare!
+// ZERO CPU readback!
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D hdrScene;
+layout(set = 0, binding = 1) uniform sampler2D sceneDepth;
+
+layout(std430, set = 0, binding = 2) buffer AdaptState {
+    float currentExposure;
+    float sunVisibility;
+    float avgLuminance;
+    float pad0;
+} state;
+
+layout(push_constant) uniform AdaptPC {
+    vec4 sunScreenUv; // xy = sun UV [0..1], z = inFront (0/1), w = dt
+    vec4 params;      // x = keyValue, y = minExp, z = maxExp, w = resetFlag
+} pc;
+
+shared float sLum[256];
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    vec2 uv = (vec2(gl_LocalInvocationID.xy) + 0.5) / 16.0;
+    // Focus metering slightly more toward road/center than top sky band
+    vec2 sampleUv = vec2(uv.x, mix(0.18, 0.92, uv.y));
+    vec3 c = texture(hdrScene, sampleUv).rgb;
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    sLum[tid] = log(clamp(lum, 0.015, 16.0));
+
+    barrier();
+
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) {
+            sLum[tid] += sLum[tid + s];
+        }
+        barrier();
+    }
+
+    if (tid == 0u) {
+        float avgLum = exp(sLum[0] / 256.0);
+        float targetExp = clamp(pc.params.x / max(avgLum, 0.05), pc.params.y, pc.params.z);
+
+        // GPU-only 5x5 depth probe around sun disk screen position (Reverse-Z: sky depth == 0.0!)
+        float targetVis = 0.0;
+        if (pc.sunScreenUv.z > 0.5) {
+            vec2 suv = pc.sunScreenUv.xy;
+            // Fade out cleanly near & outside screen edges
+            float edge = smoothstep(-0.02, 0.14, suv.x) * smoothstep(1.02, 0.86, suv.x) *
+                         smoothstep(-0.02, 0.14, suv.y) * smoothstep(1.02, 0.86, suv.y);
+            if (edge > 0.001) {
+                float visibleSamples = 0.0;
+                const float stepUV = 0.0065;
+                for (int dy = -2; dy <= 2; ++dy) {
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        vec2 p = clamp(suv + vec2(float(dx), float(dy)) * stepUV, vec2(0.001), vec2(0.999));
+                        float d = texture(sceneDepth, p).r;
+                        // In Reverse-Z, sky/far plane is 0.0; any solid cliff/tree/gallery roof has d > 0.00005!
+                        if (d < 0.00008) {
+                            visibleSamples += 1.0;
+                        }
+                    }
+                }
+                targetVis = (visibleSamples / 25.0) * edge;
+            }
+        }
+
+        float dt = clamp(pc.sunScreenUv.w, 0.001, 0.1);
+        if (pc.params.w > 0.5 || state.currentExposure < 0.05) {
+            state.currentExposure = targetExp;
+            state.sunVisibility = targetVis;
+        } else {
+            // Smooth eye adaptation (slightly faster brightening out of gallery, realistic gentle darkening into tunnel)
+            float adaptSpeed = (targetExp < state.currentExposure) ? 2.6 : 1.7;
+            state.currentExposure = mix(state.currentExposure, targetExp, 1.0 - exp(-adaptSpeed * dt));
+            state.sunVisibility   = mix(state.sunVisibility,   targetVis, 1.0 - exp(-12.0 * dt));
+        }
+        state.avgLuminance = avgLum;
+    }
+}

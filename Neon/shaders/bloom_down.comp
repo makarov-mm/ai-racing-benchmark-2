@@ -1,0 +1,46 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D srcTex;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dstTex;
+
+layout(push_constant) uniform BloomPC {
+    vec2 dstInvSize;
+    float threshold;
+    float isFirstPass;
+} pc;
+
+vec3 softThreshold(vec3 c, float thresh) {
+    float br = max(c.r, max(c.g, c.b));
+    float knee = thresh * 0.5;
+    float soft = clamp(br - thresh + knee, 0.0, 2.0 * knee);
+    soft = (soft * soft) / max(4.0 * knee, 1e-5);
+    float contrib = max(soft, br - thresh) / max(br, 1e-5);
+    return min(c * contrib, vec3(8.0)); // Cap fireflies cleanly
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    vec2 uv = (vec2(coord) + 0.5) * pc.dstInvSize;
+    if (uv.x > 1.0 + pc.dstInvSize.x || uv.y > 1.0 + pc.dstInvSize.y) return;
+
+    vec2 o = pc.dstInvSize;
+    vec3 c0 = texture(srcTex, uv).rgb;
+    vec3 c1 = texture(srcTex, uv + vec2(-o.x, -o.y)).rgb;
+    vec3 c2 = texture(srcTex, uv + vec2( o.x, -o.y)).rgb;
+    vec3 c3 = texture(srcTex, uv + vec2(-o.x,  o.y)).rgb;
+    vec3 c4 = texture(srcTex, uv + vec2( o.x,  o.y)).rgb;
+
+    if (pc.isFirstPass > 0.5) {
+        // Karis-weighted soft threshold suppresses specular shimmer fireflies!
+        c0 = softThreshold(c0, pc.threshold);
+        c1 = softThreshold(c1, pc.threshold);
+        c2 = softThreshold(c2, pc.threshold);
+        c3 = softThreshold(c3, pc.threshold);
+        c4 = softThreshold(c4, pc.threshold);
+    }
+
+    vec3 sum = c0 * 0.5 + (c1 + c2 + c3 + c4) * 0.125;
+    imageStore(dstTex, coord, vec4(sum, 1.0));
+}

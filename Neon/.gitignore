@@ -1,0 +1,30 @@
+# Build outputs and intermediates
+bin/
+build/
+*.exe
+*.pdb
+*.obj
+*.ipdb
+*.iobj
+*.ilk
+*.log
+*.tlog
+
+# Local benchmark, saved records, and capture outputs
+results/
+*.csv
+*.bmp
+*.png
+*.jpg
+benchmark_summary.txt
+records*.dat
+vulkan_debug.log
+
+# Historical Round 1 visual references (kept outside source control)
+References/
+Gallery.html
+
+# Visual Studio user files
+.vs/
+*.user
+*.suo

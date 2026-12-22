@@ -1,0 +1,373 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// Single-bounce Vulkan Hardware Ray-Query Reflection Shader (Half-Resolution)
+// Traces against TLAS (world + instanced pines/rocks + all 4 live race cars & spinning wheels),
+// fetches exact BDA triangle geometry/materials/textures, evaluates live brake/head/arch/gallery lights,
+// and falls back seamlessly to procedural sky + clouds on miss.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform SceneUBO {
+    mat4 viewProj;
+    mat4 invViewProj;
+    mat4 view;
+    mat4 lightSpace[3];
+    mat4 planarViewProj;
+    vec4 cascadeSplits;
+    vec4 cameraPosTime;
+    vec4 sunDirIntensity;
+    vec4 sunColorFogDist;
+    vec4 skyZenithColor;
+    vec4 skyHorizonColor;
+    vec4 headlightPos[2];
+    vec4 headlightDir[2];
+    vec4 carLightFlags;
+    vec4 galleryLightsPos[16];
+    vec4 galleryLightsCol[16];
+    vec4 clipPlane;
+    vec4 sunScreenUv;
+} ubo;
+
+layout(set = 0, binding = 1) uniform accelerationStructureEXT topLevelAS;
+layout(set = 0, binding = 2) uniform sampler2D hdrDepth;
+layout(set = 0, binding = 3) uniform sampler2D rtNormalRough;
+layout(set = 0, binding = 4) uniform sampler2D rtReflParams;
+
+struct RtGeoMeta {
+    uint64_t vertexAddr;
+    uint64_t indexAddr;
+    vec4 baseColor;
+    vec4 emissiveMatId; // rgb = HDR emissive, w = matId
+    vec4 params;        // x = rough, y = metal, z = texGroup, w = flags (1=alphaTest)
+};
+
+layout(std430, set = 0, binding = 5) readonly buffer GeoMetaBuffer {
+    RtGeoMeta geos[];
+};
+
+layout(set = 0, binding = 6) uniform sampler2D rtTextures[11];
+layout(rgba16f, set = 0, binding = 7) writeonly uniform image2D rtRawOut;
+
+layout(push_constant) uniform TracePC {
+    uint rtW;
+    uint rtH;
+    uint fullW;
+    uint frameCnt;
+} pc;
+
+// Exact 64-byte match with C++ sc::Vertex
+struct RtVertex {
+    vec3 pos;
+    vec3 norm;
+    vec4 tang;
+    vec2 uv;
+    vec4 col;
+};
+
+layout(buffer_reference, scalar) readonly buffer VertexBuf { RtVertex v[]; };
+layout(buffer_reference, scalar) readonly buffer IndexBuf  { uint idx[]; };
+
+const float PI = 3.14159265359;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+               mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 4; ++i) {
+        v += a * vnoise(p);
+        p = rot * p * 2.04 + vec2(13.7, -9.2);
+        a *= 0.5;
+    }
+    return v;
+}
+
+// Constant-index texture lookup (zero descriptor-indexing extension requirements!)
+vec4 sampleRtTexture(int g, vec2 uv, float lod) {
+    if (g == 0)  return textureLod(rtTextures[0],  uv, lod);
+    if (g == 1)  return textureLod(rtTextures[1],  uv, lod);
+    if (g == 2)  return textureLod(rtTextures[2],  uv, lod);
+    if (g == 3)  return textureLod(rtTextures[3],  uv, lod);
+    if (g == 4)  return textureLod(rtTextures[4],  uv, lod);
+    if (g == 5)  return textureLod(rtTextures[5],  uv, lod);
+    if (g == 6)  return textureLod(rtTextures[6],  uv, lod);
+    if (g == 7)  return textureLod(rtTextures[7],  uv, lod);
+    if (g == 8)  return textureLod(rtTextures[8],  uv, lod);
+    if (g == 9)  return textureLod(rtTextures[9],  uv, lod);
+    return textureLod(rtTextures[10], uv, lod);
+}
+
+// Procedural Mediterranean Sky + Sculpted Clouds + Solar Disk (matches sky.frag)
+vec3 evalSky(vec3 dir) {
+    vec3 sunDir = normalize(ubo.sunDirIntensity.xyz);
+    float up = max(dir.y, 0.0);
+    float sunCos = dot(dir, sunDir);
+
+    vec3 zenith  = ubo.skyZenithColor.rgb;
+    vec3 horizon = ubo.skyHorizonColor.rgb;
+    vec3 sky = mix(horizon, zenith, pow(up, 0.46));
+
+    float sunAzGlow = pow(max(sunCos, 0.0), 4.5) * (1.0 - up * 0.78);
+    sky += vec3(1.08, 0.60, 0.26) * sunAzGlow * 0.38;
+
+    float mie = pow(max(sunCos, 0.0), 38.0) * 0.62 + pow(max(sunCos, 0.0), 260.0) * 2.0;
+    sky += ubo.sunColorFogDist.rgb * mie;
+
+    float sunDisk = smoothstep(0.99945, 0.99985, sunCos);
+    sky += ubo.sunColorFogDist.rgb * sunDisk * 12.0;
+
+    if (dir.y > 0.015) {
+        float tCloud = ubo.cameraPosTime.w * 0.008;
+        vec2 planeUV = dir.xz / (dir.y + 0.14);
+        float c1 = fbm(planeUV * 0.85 + vec2(tCloud, tCloud * 0.4));
+        float c2 = fbm(planeUV * 2.10 - vec2(tCloud * 1.4, -tCloud * 0.5));
+        float density = smoothstep(0.47, 0.80, c1 * 0.72 + c2 * 0.28);
+        density *= smoothstep(0.015, 0.20, dir.y) * 0.76;
+
+        vec2 sunStep = sunDir.xz * 0.14;
+        float cSun = fbm((planeUV + sunStep) * 0.85 + vec2(tCloud, tCloud * 0.4));
+        float lit = clamp((c1 - cSun) * 2.6 + 0.55, 0.0, 1.0);
+
+        vec3 cloudDark = mix(vec3(0.28, 0.36, 0.50), vec3(0.50, 0.46, 0.49), max(sunCos, 0.0) * 0.45);
+        vec3 cloudLit  = vec3(1.32, 1.18, 0.98);
+        vec3 silver    = ubo.sunColorFogDist.rgb * pow(max(sunCos, 0.0), 10.0) * 1.15;
+        vec3 cloudCol  = mix(cloudDark, cloudLit, lit) + silver * (1.0 - density * 0.5);
+        sky = mix(sky, cloudCol, density);
+    }
+
+    if (dir.y < 0.0) {
+        sky = mix(horizon * 0.82, vec3(0.05, 0.16, 0.32), clamp(-dir.y * 3.5, 0.0, 1.0));
+    }
+    return sky;
+}
+
+void main() {
+    ivec2 rtCoord = ivec2(gl_GlobalInvocationID.xy);
+    if (rtCoord.x >= int(pc.rtW) || rtCoord.y >= int(pc.rtH)) return;
+
+    ivec2 fullSize = textureSize(hdrDepth, 0);
+    ivec2 baseFull = rtCoord * 2;
+
+    // Pick best reflective pixel inside the 2x2 full-res block so thin edges/strips are never dropped
+    ivec2 pickCoord = baseFull;
+    vec4 rp = vec4(0.0);
+    vec4 nr = vec4(0.0, 1.0, 0.0, -1.0);
+    float depth = 0.0;
+
+    for (int dy = 0; dy < 2; ++dy) {
+        for (int dx = 0; dx < 2; ++dx) {
+            ivec2 fc = min(baseFull + ivec2(dx, dy), fullSize - ivec2(1));
+            vec4 candRp = texelFetch(rtReflParams, fc, 0);
+            if (candRp.a > 0.5) {
+                float candD = texelFetch(hdrDepth, fc, 0).r;
+                if (candD > 0.000001 && (rp.a < 0.5 || candD > depth)) {
+                    rp = candRp;
+                    nr = texelFetch(rtNormalRough, fc, 0);
+                    depth = candD;
+                    pickCoord = fc;
+                }
+            }
+        }
+    }
+
+    if (rp.a < 0.5 || depth <= 0.000001) {
+        imageStore(rtRawOut, rtCoord, vec4(0.0));
+        return;
+    }
+
+    vec2 uv = (vec2(pickCoord) + 0.5) / vec2(fullSize);
+    vec2 ndc = uv * 2.0 - 1.0;
+    vec4 wpH = ubo.invViewProj * vec4(ndc, depth, 1.0);
+    vec3 worldPos = wpH.xyz / wpH.w;
+
+    vec3 camPos = ubo.cameraPosTime.xyz;
+    vec3 toCam = camPos - worldPos;
+    float viewDist = length(toCam);
+    vec3 V = toCam / max(viewDist, 1e-4);
+    vec3 N = normalize(nr.xyz);
+    float rough = clamp(nr.w, 0.02, 0.85);
+
+    vec3 R = reflect(-V, N);
+
+    // Subtle deterministic cone jitter ONLY on rougher damp/brushed surfaces (mirror water/clearcoat stays razor-sharp)
+    if (rough > 0.085) {
+        float spread = (rough - 0.085) * 0.24;
+        float h1 = hash21(vec2(rtCoord) + float(pc.frameCnt & 31u) * 0.13);
+        float h2 = hash21(vec2(rtCoord.yx) * 1.73 + float(pc.frameCnt & 31u) * 0.29);
+        float ang = h1 * 6.283185;
+        float rad = sqrt(h2) * spread;
+        vec3 upVec = abs(R.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 tAxis = normalize(cross(upVec, R));
+        vec3 bAxis = cross(R, tAxis);
+        R = normalize(R + (tAxis * cos(ang) + bAxis * sin(ang)) * rad);
+    }
+
+    // Prevent reflected ray from diving below the local tangent plane on steep ripples
+    float rDotN = dot(R, N);
+    if (rDotN < 0.025) {
+        R = normalize(R + N * (0.03 - rDotN));
+    }
+
+    float bias = (rp.a > 1.5) ? 0.042 : (0.024 + 0.0014 * viewDist);
+    vec3 rayOrig = worldPos + N * bias;
+
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, topLevelAS, gl_RayFlagsNoneEXT, 0xFF, rayOrig, 0.045, R, 620.0);
+
+    // Handle alpha-tested foliage candidates via BDA UV lookup
+    while (rayQueryProceedEXT(rq)) {
+        if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
+            uint cIdx = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false));
+            uint gIdx = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false));
+            RtGeoMeta m = geos[cIdx + gIdx];
+            if (m.params.w > 0.5) {
+                uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));
+                vec2 b = rayQueryGetIntersectionBarycentricsEXT(rq, false);
+                IndexBuf ib = IndexBuf(m.indexAddr);
+                VertexBuf vb = VertexBuf(m.vertexAddr);
+                uint i0 = ib.idx[prim * 3u + 0u];
+                uint i1 = ib.idx[prim * 3u + 1u];
+                uint i2 = ib.idx[prim * 3u + 2u];
+                vec2 hitUV = vb.v[i0].uv * (1.0 - b.x - b.y) + vb.v[i1].uv * b.x + vb.v[i2].uv * b.y;
+                float a = sampleRtTexture(int(m.params.z + 0.5), hitUV, 1.0).a;
+                if (a >= 0.36) {
+                    rayQueryConfirmIntersectionEXT(rq);
+                }
+            } else {
+                rayQueryConfirmIntersectionEXT(rq);
+            }
+        }
+    }
+
+    vec3 outRadiance = vec3(0.0);
+    float outHitT = 620.0;
+
+    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+        uint cIdx = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true));
+        uint gIdx = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, true));
+        uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+        vec2 b = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+        float b0 = 1.0 - b.x - b.y;
+        outHitT = rayQueryGetIntersectionTEXT(rq, true);
+
+        RtGeoMeta meta = geos[cIdx + gIdx];
+        IndexBuf ib = IndexBuf(meta.indexAddr);
+        VertexBuf vb = VertexBuf(meta.vertexAddr);
+        uint i0 = ib.idx[prim * 3u + 0u];
+        uint i1 = ib.idx[prim * 3u + 1u];
+        uint i2 = ib.idx[prim * 3u + 2u];
+
+        RtVertex v0 = vb.v[i0];
+        RtVertex v1 = vb.v[i1];
+        RtVertex v2 = vb.v[i2];
+
+        vec3 localN = normalize(v0.norm * b0 + v1.norm * b.x + v2.norm * b.y);
+        vec2 hitUV  = v0.uv * b0 + v1.uv * b.x + v2.uv * b.y;
+        vec4 hitCol = v0.col * b0 + v1.col * b.x + v2.col * b.y;
+
+        mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);
+        vec3 hitN = normalize(mat3(o2w) * localN);
+        if (dot(hitN, R) > 0.0) hitN = -hitN;
+        vec3 hitPos = rayOrig + R * outHitT;
+
+        int matId = int(meta.emissiveMatId.w + 0.5);
+        int texG  = int(meta.params.z + 0.5);
+        float texLod = clamp(log2(max(outHitT * 0.08, 1.0)), 0.0, 4.0);
+        vec3 texRgb = sampleRtTexture(texG, hitUV, texLod).rgb;
+
+        vec3 albedo = texRgb * meta.baseColor.rgb * hitCol.rgb;
+        float hitRough = meta.params.x;
+        float hitMetal = meta.params.y;
+
+        if (matId == 0) {
+            // Asphalt road in reflections
+            albedo = texRgb * (1.0 - hitCol.r * 0.28);
+            float latN = hitCol.g;
+            float edgeLine = smoothstep(0.032, 0.010, abs(abs(latN) - 0.915));
+            albedo = mix(albedo, vec3(0.80, 0.78, 0.74), edgeLine * 0.80);
+        } else if (matId == 2) {
+            // Terrain grass/cliff blend
+            vec3 rockC = sampleRtTexture(3, hitPos.xz * 0.085, texLod).rgb;
+            albedo = mix(texRgb, rockC, hitCol.r);
+        } else if (matId == 9) {
+            // Vehicle painted body in reflections (crisp saturated color + sky clearcoat glint!)
+            albedo = meta.baseColor.rgb * 1.15;
+        } else if (matId == 10) {
+            albedo = vec3(0.03, 0.045, 0.065);
+        } else if (matId == 22) {
+            albedo = mix(vec3(0.012, 0.075, 0.21), vec3(0.045, 0.27, 0.35), hitCol.r * 0.85);
+        } else if (matId == 7) {
+            hitN = normalize(mix(hitN, vec3(0.0, 1.0, 0.0), 0.35));
+        }
+
+        // Gallery enclosure check: inside covered gallery, dim direct sunlight and illuminate with overhead warm lamps
+        vec3 galleryDirect = vec3(0.0);
+        float insideGal = 0.0;
+        for (int g = 0; g < 16; ++g) {
+            float rad = ubo.galleryLightsPos[g].w;
+            if (rad <= 0.1) break;
+            vec3 toG = ubo.galleryLightsPos[g].xyz - hitPos;
+            float d2 = dot(toG, toG);
+            if (d2 < rad * rad) {
+                float d = sqrt(d2);
+                insideGal = max(insideGal, smoothstep(rad, rad * 0.4, d));
+                vec3 Lg = toG / max(d, 0.05);
+                float fall = clamp(1.0 - d / rad, 0.0, 1.0);
+                float atten = (fall * fall) / (1.0 + 0.095 * d2);
+                galleryDirect += ubo.galleryLightsCol[g].rgb * ubo.galleryLightsCol[g].w * atten * max(dot(hitN, Lg), 0.0) * (albedo / PI);
+            }
+        }
+
+        vec3 sunDir = normalize(ubo.sunDirIntensity.xyz);
+        vec3 sunRad = ubo.sunColorFogDist.rgb * ubo.sunDirIntensity.w * (1.0 - insideGal * 0.85);
+        float NdotL = max(dot(hitN, sunDir), 0.0);
+
+        vec3 skyAmb = mix(ubo.skyHorizonColor.rgb * 0.68, ubo.skyZenithColor.rgb * 0.85, hitN.y * 0.5 + 0.5);
+        vec3 groundAmb = vec3(0.28, 0.25, 0.21);
+        vec3 hemi = mix(groundAmb, skyAmb, hitN.y * 0.5 + 0.5) * 0.58 * mix(1.0, 0.28, insideGal);
+
+        vec3 hitV = -R;
+        vec3 H = normalize(hitV + sunDir);
+        float specPow = mix(96.0, 8.0, clamp(hitRough, 0.05, 1.0));
+        float specTerm = pow(max(dot(hitN, H), 0.0), specPow) * mix(0.08, 0.65, max(hitMetal, (matId == 9 || matId == 10) ? 0.65 : 0.0));
+
+        vec3 lit = (albedo / PI) * sunRad * NdotL * (1.0 - hitMetal * 0.5)
+                 + sunRad * specTerm * mix(vec3(1.0), albedo, hitMetal) * NdotL
+                 + albedo * hemi
+                 + galleryDirect
+                 + meta.emissiveMatId.rgb;
+
+        // Add subtle sky sheen on reflected car glass/paint so rival cars gleam realistically in puddles!
+        if (matId == 9 || matId == 10) {
+            vec3 hitR = reflect(R, hitN);
+            float fHit = 0.06 + 0.94 * pow(1.0 - max(dot(hitN, hitV), 0.0), 4.0);
+            lit += evalSky(hitR) * fHit * (matId == 10 ? 0.85 : 0.42);
+        }
+
+        // Distance aerial perspective along reflection ray
+        float fogAmt = clamp(1.0 - exp(-outHitT * ubo.sunColorFogDist.w), 0.0, 0.82);
+        vec3 fogCol = ubo.skyHorizonColor.rgb * vec3(0.86, 0.93, 1.06);
+        outRadiance = mix(lit, fogCol, fogAmt);
+    } else {
+        outRadiance = evalSky(R);
+    }
+
+    imageStore(rtRawOut, rtCoord, vec4(clamp(outRadiance, vec3(0.0), vec3(24.0)), outHitT));
+}

@@ -1,0 +1,32 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D lowTex;
+layout(set = 0, binding = 1, rgba16f) uniform image2D highTex;
+
+layout(push_constant) uniform BloomUpPC {
+    vec2 dstInvSize;
+    float radius;
+    float weight;
+} pc;
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(highTex);
+    if (coord.x >= sz.x || coord.y >= sz.y) return;
+
+    vec2 uv = (vec2(coord) + 0.5) * pc.dstInvSize;
+    vec2 d = pc.dstInvSize * pc.radius;
+
+    // 9-tap tent filter upsample
+    vec3 s = texture(lowTex, uv).rgb * 4.0;
+    s += (texture(lowTex, uv + vec2( d.x, 0.0)).rgb + texture(lowTex, uv + vec2(-d.x, 0.0)).rgb +
+          texture(lowTex, uv + vec2(0.0,  d.y)).rgb + texture(lowTex, uv + vec2(0.0, -d.y)).rgb) * 2.0;
+    s += (texture(lowTex, uv + vec2( d.x,  d.y)).rgb + texture(lowTex, uv + vec2(-d.x,  d.y)).rgb +
+          texture(lowTex, uv + vec2( d.x, -d.y)).rgb + texture(lowTex, uv + vec2(-d.x, -d.y)).rgb);
+    s /= 16.0;
+
+    vec3 cur = imageLoad(highTex, coord).rgb;
+    imageStore(highTex, coord, vec4(cur + s * pc.weight, 1.0));
+}
