@@ -4,7 +4,7 @@
 
 In [Round 1](https://github.com/makarov-mm/ai-racing-benchmark), I gave five models the same prompt to build a 3D racing game from scratch in C++ and Vulkan. This time, each model continues its own game. They all get the same new brief and 30 gameplay frames from the first round, including six from their own entry.
 
-**Status** · The experiment is in progress. This repository contains the shared assignment and the original reference frames. The five updated games and their measured results are pending.
+**Status** · The experiment is in progress. This repository contains the shared assignment and the original reference frames. [Costa Sol](./Astra/) is the first Round 2 entry. The other four entries are pending.
 
 [Read the Round 2 prompt](./Prompt.md) · [Browse the reference frames](./References/Guide.md) · [See the evaluation plan](./RESULTS.md)
 
@@ -18,7 +18,7 @@ In [Round 1](https://github.com/makarov-mm/ai-racing-benchmark), I gave five mod
 
 | Original model | Setting | Game | Project folder |
 | --- | --- | --- | --- |
-| OpenAI GPT-6.3 Astra | Ultra | Costa Sol | `Astra/` |
+| OpenAI GPT-6.3 Astra | Ultra | [Costa Sol](./Astra/README.md) | [`Astra/`](./Astra/) |
 | Anthropic Claude Fable 5.2 | Max | Halcyon Ridge | `Fable/` |
 | Anthropic Claude Opus 5.6 | Max | Kromka | `Opus/` |
 | Google Gemini Carbon | High | Costa Veloce | `Gemini/` |
@@ -40,7 +40,7 @@ The target is Windows 11 x64 with Visual Studio 2026, MSVC in `/std:c++latest` m
 
 ## Running an entry
 
-Once the source folders are published, open a command prompt in one project's directory. Install the Visual Studio **Desktop development with C++** workload, Windows SDK and Vulkan SDK first. These are the commands required by the assignment. Verification for each entry will appear in [RESULTS.md](./RESULTS.md).
+Open a command prompt in the project directory, for example Astra/. Install the Visual Studio **Desktop development with C++** workload, Windows SDK and Vulkan SDK first. These are the commands required by the assignment. Verification for each entry will appear in [RESULTS.md](./RESULTS.md).
 
 ```bat
 build.bat Release

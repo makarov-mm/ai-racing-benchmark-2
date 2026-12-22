@@ -1,0 +1,25 @@
+#version 460
+#define UPDATE_SUN
+#include "common.glsl"
+layout(local_size_x=1) in;
+void main(){
+    float uncovered=0.;
+    if(u.sun.w>.001){
+        vec2 uv=u.sun.xy/u.sun.w*.5+.5;
+        float border=.5-max(abs(uv.x-.5),abs(uv.y-.5));
+        if(border>0.){
+            for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++)
+                uncovered+=.04*step(.9999999,textureLod(depthTex,uv+vec2(x,y)*u.screen.xy*4.,0.).r);
+            uncovered*=smoothstep(.0,.08,border);
+        }
+    }
+    visibility=u.control.w>.5?uncovered:mix(visibility,uncovered,1.-exp(-u.params.w*12.));
+    float avg=0.;
+    for(int y=0;y<8;y++)for(int x=0;x<12;x++){
+        vec2 st=(vec2(x,y)+.5)/vec2(12.,8.);
+        vec3 radiance=textureLod(scene,st,0.).rgb;
+        avg+=log(.038+dot(radiance,vec3(.2126,.7152,.0722)))/96.;
+    }
+    float target=clamp(pow(.178/exp(avg),.36),.88,1.24)+u.params.z*.68;
+    exposure=(u.control.w>.5||exposure==0.)?target:mix(exposure,target,1.-exp(-u.params.w*3.1));
+}

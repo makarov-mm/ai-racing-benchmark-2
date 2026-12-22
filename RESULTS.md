@@ -2,13 +2,13 @@
 
 [Experiment overview](./README.md) · [Full assignment](./Prompt.md)
 
-No Round 2 results have been published. A dash means **unverified**. Use **N/A** only for a condition that cannot apply, and explain why. Keep model-reported measurements separate from independent reruns.
+The table below records independent checks on clean source copies. See the [Astra report](./Astra/ROUND2.md) and [driver study](./Astra/AI.md) for model-reported results. Raw captures and logs referenced there remain local. A dash means **unverified**. Use **N/A** only for a condition that cannot apply, and explain why. Keep model-reported measurements separate from independent reruns.
 
 ## Build and gameplay checks
 
 | Game | Release | Debug | Tests passed / run | Four-car finish | Wet grip and spray | Raster fallback | RT reflections |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Costa Sol | — | — | — | — | — | — | — |
+| Costa Sol | Pass | Pass | 63 / 63 | Pass (simulation) | — | — | — |
 | Halcyon Ridge | — | — | — | — | — | — | — |
 | Kromka | — | — | — | — | — | — | — |
 | Costa Veloce | — | — | — | — | — | — | — |
