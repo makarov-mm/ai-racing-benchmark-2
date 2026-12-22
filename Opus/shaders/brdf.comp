@@ -1,0 +1,30 @@
+#version 460
+// Table for the second half of the split sum: scale and bias of f0 by angle and roughness.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 6, rgba16f) writeonly uniform image2D target;
+
+const float PI = 3.14159265;
+
+void main() {
+    ivec2 size = imageSize(target);
+    float nv = (float(gl_GlobalInvocationID.x) + 0.5) / float(size.x);
+    float roughness = (float(gl_GlobalInvocationID.y) + 0.5) / float(size.y);
+    float a = roughness * roughness, a2 = a * a;
+    vec3 v = vec3(sqrt(max(1.0 - nv * nv, 0.0)), 0.0, nv);
+    vec2 sum = vec2(0.0);
+    const uint count = 256u;
+    for (uint i = 0u; i < count; ++i) {
+        vec2 u = vec2((float(i) + 0.5) / float(count), float(bitfieldReverse(i)) * 2.3283064365386963e-10);
+        // GPU division rounds both ways: without the clamp the cosine can slightly exceed one and the root becomes NaN.
+        float phi = 2.0 * PI * u.x, cosine2 = clamp((1.0 - u.y) / (1.0 + (a2 - 1.0) * u.y), 0.0, 1.0), cosine = sqrt(cosine2), sine = sqrt(1.0 - cosine2);
+        vec3 h = vec3(cos(phi) * sine, sin(phi) * sine, cosine);
+        vec3 l = 2.0 * dot(v, h) * h - v;
+        if (l.z <= 0.0) continue;
+        float vh = clamp(dot(v, h), 0.0, 1.0), nl = min(l.z, 1.0);
+        float gv = nl * sqrt(nv * nv * (1.0 - a2) + a2), gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+        float visible = 0.5 / max(gv + gl, 1e-5) * nl * 4.0 * vh / max(cosine, 1e-4);
+        float f = pow(1.0 - vh, 5.0);
+        sum += vec2(1.0 - f, f) * visible;
+    }
+    imageStore(target, ivec2(gl_GlobalInvocationID.xy), vec4(sum / float(count), 0.0, 0.0));
+}

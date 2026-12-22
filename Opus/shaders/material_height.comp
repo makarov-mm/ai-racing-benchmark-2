@@ -1,0 +1,193 @@
+#version 460
+// First pass of material synthesis: relief height (x) and masks for colouring (y, z, w).
+#extension GL_GOOGLE_include_directive : require
+#include "noise.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 6, rgba16f) writeonly uniform image2D target;
+layout(push_constant) uniform Push {
+    vec4 options;  // side, layer
+};
+
+float sstep(float a, float b, float x) { return smoothstep(a, b, x); }
+float sq(float v) { return v * v; }
+
+vec4 asphalt(vec2 p) {
+    // Aggregate of 11, 7 and 4 mm in bitumen: stone faces are ground level with narrow dark gaps between them.
+    vec4 big = voronoi(p * 146.0, 146, 1.0, 1U), mid = voronoi(p * 236.0, 236, 1.0, 2U), small = voronoi(p * 400.0, 400, 1.0, 3U);
+    float isBig = step(0.50, big.z), isMid = (1.0 - isBig) * step(0.35, mid.z);
+    float edge = mix(mix(small.w, mid.w, isMid), big.w, isBig), id = fract(mix(mix(small.z, mid.z, isMid), big.z, isBig) * 13.7);
+    float stone = sstep(0.02, 0.17, edge);
+    float level = mix(mix(0.42, 0.62, isMid), 0.80, isBig) + 0.22 * (id - 0.5);
+    float wear = fbm(p * 6.0, 6, 4, 0.55, 4U);
+    float h = stone * level * (0.95 + 0.25 * wear) + 0.05 * fbm(p * 90.0, 90, 3, 0.5, 5U);
+    return vec4(h, stone * mix(0.70, 1.0, isBig + isMid), id, wear);
+}
+vec4 concrete(vec2 p) {
+    float base = fbm(p * 5.0, 5, 6, 0.55, 11U);
+    vec4 pores = voronoi(p * 46.0, 46, 1.0, 12U);
+    float pit = (1.0 - sstep(0.05, 0.05 + 0.12 * pores.z, pores.x)) * step(0.62, pores.z);
+    float grain = fbm(p * 90.0, 90, 3, 0.6, 13U);
+    float crack = 1.0 - sstep(0.0, 0.012, voronoi(p * 3.0 + 0.07 * fbm(p * 12.0, 12, 3, 0.5, 14U), 3, 1.0, 15U).w);
+    crack *= sstep(0.05, 0.3, fbm(p * 3.0, 3, 3, 0.5, 16U));
+    return vec4(0.5 + 0.25 * base + 0.06 * grain - 0.35 * pit - 0.4 * crack, pit, base, crack);
+}
+// Chipped face: every cell has its own height and tilt, with ledges at the borders. y is the distance to the edge.
+vec2 facets(vec2 p, ivec2 period, float tilt, uint seed) {
+    ivec2 cell = ivec2(floor(p));
+    vec2 f = p - vec2(cell), offset = vec2(0.0);
+    float first = 9.0, second = 9.0;
+    uint id = 0U;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 o = ivec2(x, y);
+            uint h = hash(((cell + o) % period + period) % period, seed);
+            vec2 r = vec2(o) + unit2(h) - f;
+            float d = max(abs(r.x), abs(r.y)) + 0.35 * min(abs(r.x), abs(r.y));  // angular metric: blocks, not honeycombs
+            if (d < first) {
+                second = first;
+                first = d;
+                offset = -r;
+                id = h;
+            } else second = min(second, d);
+        }
+    vec2 lean = unit2(hash(id + 17U)) * 2.0 - 1.0;
+    return vec2(unit(hash(id + 5U)) + dot(offset, lean) * tilt, second - first);
+}
+vec4 rock(vec2 p) {
+    // Limestone: blocks of beds, chips of three sizes, rare through cracks.
+    vec2 q = p + 0.030 * vec2(fbm(p * 5.0, 5, 4, 0.5, 21U), fbm(p * 5.0, 5, 4, 0.5, 22U));
+    vec2 blocks = facets(q * vec2(3.0, 6.0), ivec2(3, 6), 1.3, 23U), chips = facets(q * vec2(9.0, 13.0), ivec2(9, 13), 1.5, 24U), flakes = facets(q * vec2(24.0, 32.0), ivec2(24, 32), 1.4, 25U);
+    float grain = fbm(p * 60.0, 60, 4, 0.6, 27U), rough = ridged(q * 12.0, 12, 4, 26U);
+    float joints = 1.0 - sstep(0.0, 0.07, blocks.y);
+    float fault = abs(gradientNoise(q * vec2(3.0, 2.0) + 0.4, 6, 28U));
+    float cracks = max((1.0 - sstep(0.004, 0.022, fault)) * sstep(-0.05, 0.25, fbm(p * 5.0, 5, 3, 0.5, 29U)), joints * 0.55);
+    float h = 0.42 * blocks.x + 0.24 * chips.x + 0.085 * flakes.x + 0.10 * rough + 0.05 * grain - 0.16 * cracks;
+    return vec4(h, cracks, fbm(vec2(q.x * 2.0, q.y * 9.0), 18, 4, 0.55, 30U), sstep(0.25, 0.85, chips.x) * 0.6 + 0.4 * rough);
+}
+vec4 gravel(vec2 p) {
+    vec4 a = voronoi(p * 38.0, 38, 0.9, 31U), b = voronoi(p * 66.0 + 0.3, 66, 0.95, 32U), c = voronoi(p * 120.0, 120, 1.0, 33U);
+    float ha = sqrt(max(1.0 - sq(a.x / 0.52), 0.0)) * step(0.35, a.z), hb = 0.62 * sqrt(max(1.0 - sq(b.x / 0.5), 0.0)), hc = 0.34 * sqrt(max(1.0 - sq(c.x / 0.5), 0.0));
+    float h = max(ha, max(hb, hc));
+    float id = h == ha ? a.z : h == hb ? b.z : c.z;
+    return vec4(h + 0.08 * fbm(p * 80.0, 80, 3, 0.5, 34U), id, sstep(0.1, 0.5, h), fbm(p * 5.0, 5, 3, 0.5, 35U));
+}
+float strands(vec2 p, int period, float density, uint seed) {
+    // Short strokes of random direction: blades of grass or needles.
+    ivec2 cell = ivec2(floor(p));
+    vec2 f = p - vec2(cell);
+    float best = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+            for (int k = 0; k < 3; ++k) {
+                uint h = hash(wrapCell(cell + ivec2(x, y), period), seed + uint(k) * 37U);
+                if (unit(hash(h + 5U)) > density) continue;
+                vec2 center = vec2(x, y) + unit2(h) - f;
+                float angle = unit(hash(h + 9U)) * 6.2831853;
+                vec2 dir = vec2(cos(angle), sin(angle));
+                float along = clamp(dot(-center, dir), -0.75, 0.75);
+                float d = length(center + dir * along);
+                float lift = 0.45 + 0.55 * unit(hash(h + 13U));
+                best = max(best, lift * (1.0 - sstep(0.02, 0.075, d)) * (1.0 - 0.4 * abs(along)));
+            }
+    return best;
+}
+vec4 grass(vec2 p) {
+    float clump = fbm(p * 5.0, 5, 4, 0.55, 41U);
+    float blades = max(strands(p * 34.0, 34, 0.95, 42U), 0.8 * strands(p * 62.0, 62, 0.9, 43U));
+    return vec4(0.55 * blades + 0.45 * clump, blades, clump, fbm(p * 11.0, 11, 4, 0.5, 44U));
+}
+vec4 soil(vec2 p) {
+    float base = fbm(p * 7.0, 7, 5, 0.55, 51U);
+    float needles = max(strands(p * 26.0, 26, 0.8, 52U), 0.85 * strands(p * 40.0, 40, 0.7, 53U));
+    vec4 pebbles = voronoi(p * 22.0, 22, 1.0, 54U);
+    float stone = step(0.93, pebbles.z) * sqrt(max(1.0 - sq((pebbles.x + 0.10 * fbm(p * 60.0, 60, 3, 0.5, 55U)) / (0.20 + 0.16 * fract(pebbles.z * 31.0))), 0.0));
+    return vec4(0.4 * base + 0.3 * needles + 0.55 * stone, needles, stone, base);
+}
+vec4 metal(vec2 p) {
+    vec4 spangle = voronoi(p * 30.0, 30, 1.0, 61U);
+    float scratches = sstep(0.55, 0.95, ridged(vec2(p.x * 3.0, p.y * 60.0), 60, 2, 62U));
+    float dirt = fbm(p * 4.0, 4, 5, 0.55, 63U);
+    return vec4(0.5 + 0.02 * spangle.z + 0.12 * fbm(p * 9.0, 9, 3, 0.5, 64U) - 0.05 * scratches, spangle.z, scratches, dirt);
+}
+vec4 plaster(vec2 p) {
+    float broad = fbm(p * 4.0, 4, 4, 0.5, 71U), fine = fbm(p * 60.0, 60, 4, 0.6, 72U);
+    float streaks = fbm(vec2(p.x * 18.0, p.y * 2.0), 18, 4, 0.55, 73U);
+    return vec4(0.5 + 0.3 * broad + 0.22 * fine, broad, fine, streaks);
+}
+vec4 bark(vec2 p) {
+    vec2 q = p + vec2(0.05 * fbm(p * vec2(3.0, 6.0), 6, 3, 0.5, 81U), 0.0);
+    vec4 plates = voronoi(vec2(q.x * 7.0, q.y * 3.0), 21, 0.9, 82U);
+    float plate = sstep(0.02, 0.16, plates.w);
+    float fibre = ridged(vec2(q.x * 26.0, q.y * 5.0), 130, 4, 83U);
+    return vec4(0.75 * plate + 0.25 * fibre * plate, plate, plates.z, fibre);
+}
+vec4 roof(vec2 p) {
+    // Rows of overlapping barrel tiles.
+    vec2 q = p * vec2(6.0, 4.0);
+    ivec2 cell = ivec2(floor(q));
+    float shift = (cell.y & 1) == 0 ? 0.0 : 0.0;
+    float x = fract(q.x + shift) * 2.0 - 1.0, y = fract(q.y);
+    float arch = sqrt(max(1.0 - x * x * 0.92, 0.0));
+    float edge = sstep(0.0, 0.06, y);
+    float id = unit(hash(wrapCell(ivec2(cell.x, cell.y), 12), 91U));
+    return vec4(arch * 0.75 + 0.25 * (1.0 - y) * edge + 0.02 * id, id, edge * sstep(0.95, 0.7, abs(x)), fbm(p * 20.0, 20, 4, 0.55, 92U));
+}
+vec4 masonry(vec2 p) {
+    vec2 q = p + 0.012 * vec2(fbm(p * 9.0, 9, 3, 0.5, 101U), fbm(p * 9.0, 9, 3, 0.5, 102U));
+    // Rows of stones of different height with staggered joints.
+    float rowPosition = q.y * 7.0;
+    int row = int(floor(rowPosition));
+    int count = 4 + int(hash(uint(((row % 7) + 7) % 7)) % 3U);
+    float columnPosition = q.x * float(count) + unit(hash(uint(((row % 7) + 7) % 7) + 11U));
+    ivec2 cell = ivec2(int(floor(columnPosition)) % count, ((row % 7) + 7) % 7);
+    vec2 f = vec2(fract(columnPosition), fract(rowPosition));
+    vec2 toEdge = min(f, 1.0 - f) * vec2(1.0 / float(count), 1.0 / 7.0);
+    float corner = length(max(vec2(0.022) - toEdge, 0.0));
+    float joint = 1.0 - sstep(0.012, 0.024, 0.022 - corner + min(min(toEdge.x, toEdge.y), 0.01));
+    float id = unit(hash(cell, 103U));
+    float face = 0.35 * fbm(p * 14.0 + id * 7.0, 14, 5, 0.6, 104U) + 0.25 * id;
+    return vec4(mix(0.62 + face, 0.12 + 0.1 * fbm(p * 60.0, 60, 2, 0.5, 105U), joint), joint, id, fbm(p * 30.0, 30, 4, 0.6, 106U));
+}
+vec4 sand(vec2 p) {
+    float ripple = fbm(p * 6.0, 6, 4, 0.5, 111U);
+    vec4 pebble = voronoi(p * 34.0, 34, 1.0, 112U);
+    float stone = step(0.55, pebble.z) * sqrt(max(1.0 - sq(pebble.x / (0.22 + 0.25 * pebble.z)), 0.0));
+    return vec4(0.3 * ripple + 0.08 * fbm(p * 140.0, 140, 2, 0.5, 113U) + 0.7 * stone, stone, pebble.z, ripple);
+}
+vec4 water(vec2 p) {
+    // Wave crests are sharper than troughs.
+    float a = fbm(p * 7.0, 7, 5, 0.55, 121U), b = fbm(p * 11.0 + 3.0, 11, 5, 0.52, 122U);
+    return vec4(0.6 * (1.0 - abs(a) * 1.7) + 0.5 * (1.0 - abs(b) * 1.7), a, b, 0.0);
+}
+vec4 cracks(vec2 p) {
+    // y is the distance to a large crack, z the network of small ones, w large blotches.
+    vec2 q = p + 0.035 * vec2(fbm(p * 7.0, 7, 5, 0.6, 131U), fbm(p * 7.0, 7, 5, 0.6, 132U));
+    float large = voronoi(q * 3.0, 3, 1.0, 133U).w / 3.0;
+    float net = voronoi(q * 14.0, 14, 1.0, 134U).w / 14.0;
+    float zone = fbm(p * 3.0, 3, 4, 0.5, 135U);
+    return vec4(0.5, large, net, zone);
+}
+
+void main() {
+    int layer = int(options.y);
+    vec2 p = (vec2(gl_GlobalInvocationID.xy) + 0.5) / options.x;
+    vec4 v = vec4(0.0);
+    switch (layer) {
+        case 0: v = asphalt(p); break;
+        case 1: v = concrete(p); break;
+        case 2: v = rock(p); break;
+        case 3: v = gravel(p); break;
+        case 4: v = grass(p); break;
+        case 5: v = soil(p); break;
+        case 6: v = metal(p); break;
+        case 7: v = plaster(p); break;
+        case 8: v = bark(p); break;
+        case 9: v = roof(p); break;
+        case 10: v = masonry(p); break;
+        case 11: v = sand(p); break;
+        case 12: v = water(p); break;
+        default: v = cracks(p); break;
+    }
+    imageStore(target, ivec2(gl_GlobalInvocationID.xy), v);
+}

@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{B01D3AEC-6375-5C85-AB7A-A86240E536D4}</ProjectGuid>
+    <RootNamespace>kromka</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Debug'">true</UseDebugLibraries>
+    <WholeProgramOptimization Condition="'$(Configuration)' == 'Release'">true</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="Common.props" />
+  </ImportGroup>
+  <PropertyGroup>
+    <!-- glslc is preferred, glslangValidator works as a replacement. -->
+    <ShaderCompiler Condition="Exists('$(VULKAN_SDK)\Bin\glslc.exe')">&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.3 -O</ShaderCompiler>
+    <ShaderCompiler Condition="'$(ShaderCompiler)' == ''">&quot;$(VULKAN_SDK)\Bin\glslangValidator.exe&quot; -V --target-env vulkan1.3</ShaderCompiler>
+    <ShaderDir>$(OutDir)shaders\</ShaderDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(VULKAN_SDK)\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(VULKAN_SDK)\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>vulkan-1.lib;delayimp.lib;user32.lib;shell32.lib;ole32.lib;winmm.lib;dwmapi.lib;pdh.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- Delay loading allows a clear message when the driver has no Vulkan. -->
+      <DelayLoadDLLs>vulkan-1.dll</DelayLoadDLLs>
+    </Link>
+    <Manifest>
+      <AdditionalManifestFiles>$(RootDir)src\platform\kromka.manifest</AdditionalManifestFiles>
+    </Manifest>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\src\world\barriers.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\canvas.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\car.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\car_body.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\car_details.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\car_interior.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\car_iskra.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\car_merrow.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\car_shape.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\car_sosna.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\car_volna.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\car_wheels.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\cliffs.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\foliage_textures.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\font.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\gallery.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\materials.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\mesh.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\roadside.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\settlement.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\signs.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\terrain.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\vegetation.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\world\world.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\gfx\device.cpp" />
+    <ClCompile Include="..\src\gfx\loading_screen.cpp" />
+    <ClCompile Include="..\src\gfx\pipeline.cpp" />
+    <ClCompile Include="..\src\gfx\ray_tracer.cpp" />
+    <ClCompile Include="..\src\gfx\reflection_probes.cpp" />
+    <ClCompile Include="..\src\gfx\renderer.cpp" />
+    <ClCompile Include="..\src\gfx\rt_device.cpp" />
+    <ClCompile Include="..\src\gfx\rt_support.cpp" />
+    <ClCompile Include="..\src\gfx\scene_textures.cpp" />
+    <ClCompile Include="..\src\gfx\swapchain.cpp" />
+    <ClCompile Include="..\src\game\app.cpp" />
+    <ClCompile Include="..\src\game\benchmark.cpp" />
+    <ClCompile Include="..\src\game\camera.cpp" />
+    <ClCompile Include="..\src\game\hud.cpp" />
+    <ClCompile Include="..\src\game\particles.cpp" />
+    <ClCompile Include="..\src\game\self_test.cpp" />
+    <ClCompile Include="..\src\game\session.cpp" />
+    <ClCompile Include="..\src\game\skid_marks.cpp" />
+    <ClCompile Include="..\src\game\storage.cpp" />
+    <ClCompile Include="..\src\game\tour.cpp" />
+    <ClCompile Include="..\src\platform\win32_gpu_load.cpp" />
+    <ClCompile Include="..\src\platform\win32_main.cpp" />
+    <ClCompile Include="..\src\platform\win32_platform.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\world\builders.hpp" />
+    <ClInclude Include="..\src\world\canvas.hpp" />
+    <ClInclude Include="..\src\world\car_parts.hpp" />
+    <ClInclude Include="..\src\world\car_shape.hpp" />
+    <ClInclude Include="..\src\world\foliage.hpp" />
+    <ClInclude Include="..\src\world\font.hpp" />
+    <ClInclude Include="..\src\world\materials.hpp" />
+    <ClInclude Include="..\src\world\mesh.hpp" />
+    <ClInclude Include="..\src\world\sign_atlas.hpp" />
+    <ClInclude Include="..\src\world\terrain.hpp" />
+    <ClInclude Include="..\src\world\world.hpp" />
+    <ClInclude Include="..\src\gfx\device.hpp" />
+    <ClInclude Include="..\src\gfx\loading_screen.hpp" />
+    <ClInclude Include="..\src\gfx\pipeline.hpp" />
+    <ClInclude Include="..\src\gfx\ray_tracer.hpp" />
+    <ClInclude Include="..\src\gfx\reflection_probes.hpp" />
+    <ClInclude Include="..\src\gfx\renderer.hpp" />
+    <ClInclude Include="..\src\gfx\rt_device.hpp" />
+    <ClInclude Include="..\src\gfx\rt_support.hpp" />
+    <ClInclude Include="..\src\gfx\scene_textures.hpp" />
+    <ClInclude Include="..\src\gfx\shader_types.hpp" />
+    <ClInclude Include="..\src\gfx\swapchain.hpp" />
+    <ClInclude Include="..\src\game\app.hpp" />
+    <ClInclude Include="..\src\game\application.hpp" />
+    <ClInclude Include="..\src\game\benchmark.hpp" />
+    <ClInclude Include="..\src\game\camera.hpp" />
+    <ClInclude Include="..\src\game\hud.hpp" />
+    <ClInclude Include="..\src\game\particles.hpp" />
+    <ClInclude Include="..\src\game\self_test.hpp" />
+    <ClInclude Include="..\src\game\session.hpp" />
+    <ClInclude Include="..\src\game\skid_marks.hpp" />
+    <ClInclude Include="..\src\game\storage.hpp" />
+    <ClInclude Include="..\src\game\tour.hpp" />
+    <ClInclude Include="..\src\platform\platform.hpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <Shader Include="..\shaders\*.vert;..\shaders\*.frag;..\shaders\*.comp" />
+    <ShaderHeader Include="..\shaders\*.glsl" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="Core.vcxproj">
+      <Project>{9E2E2FE9-CA6C-5607-952A-30BF26BE2212}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="CompileShaders" BeforeTargets="PrepareForBuild" Inputs="%(Shader.FullPath);@(ShaderHeader->'%(FullPath)')" Outputs="$(ShaderDir)%(Shader.Filename)%(Shader.Extension).spv">
+    <MakeDir Directories="$(ShaderDir)" />
+    <Message Importance="high" Text="Shader %(Shader.Filename)%(Shader.Extension)" />
+    <Exec Command="$(ShaderCompiler) &quot;-I$(RootDir)shaders&quot; -o &quot;$(ShaderDir)%(Shader.Filename)%(Shader.Extension).spv&quot; &quot;%(Shader.FullPath)&quot;" StandardOutputImportance="high" StandardErrorImportance="high" />
+  </Target>
+  <Target Name="CleanShaders" AfterTargets="Clean">
+    <RemoveDir Directories="$(ShaderDir)" />
+  </Target>
+</Project>

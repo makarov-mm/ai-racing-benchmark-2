@@ -1,0 +1,20 @@
+# Build output, intermediate files and everything a run writes next to the executable
+# (records, logs, benchmark CSV / TXT files)
+/bin/
+/build/
+*.log
+*.csv
+benchmark*_result.txt
+halcyon_ridge*_records.txt
+
+# Captures and other local results
+/results/
+
+# Reference pack of the benchmark round: historical evidence, not part of the game
+/References/
+/Gallery.html
+
+# Visual Studio
+/.vs/
+*.user
+*.suo

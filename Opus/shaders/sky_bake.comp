@@ -1,0 +1,135 @@
+#version 460
+// Sky dome into a cube map: single Rayleigh and Mie scattering with ozone, clouds of two layers on top.
+#extension GL_GOOGLE_include_directive : require
+#include "noise.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 6, rgba16f) writeonly uniform image2DArray target;
+layout(push_constant) uniform Push {
+    vec4 sunDirection;
+    vec4 options;  // face size, face number
+};
+
+const float PI = 3.14159265;
+const float PLANET = 6360e3, ATMOSPHERE = 6440e3;
+const vec3 RAYLEIGH = vec3(5.8e-6, 13.5e-6, 33.1e-6);
+const vec3 OZONE = vec3(0.65e-6, 1.88e-6, 0.085e-6);
+const float MIE = 9.0e-6;
+
+vec3 faceDirection(int face, vec2 st) {
+    switch (face) {
+        case 0: return vec3(1.0, -st.y, -st.x);
+        case 1: return vec3(-1.0, -st.y, st.x);
+        case 2: return vec3(st.x, 1.0, st.y);
+        case 3: return vec3(st.x, -1.0, -st.y);
+        case 4: return vec3(st.x, -st.y, 1.0);
+        default: return vec3(-st.x, -st.y, -1.0);
+    }
+}
+
+float exitDistance(vec3 origin, vec3 dir, float radius) {
+    float b = dot(origin, dir), c = dot(origin, origin) - radius * radius;
+    return -b + sqrt(max(b * b - c, 0.0));
+}
+
+vec3 densities(float height) {
+    return vec3(exp(-height / 8000.0), exp(-height / 1200.0), max(0.0, 1.0 - abs(height - 25000.0) / 15000.0));
+}
+vec3 extinction(vec3 depth) { return RAYLEIGH * depth.x + vec3(MIE * 1.1) * depth.y + OZONE * depth.z; }
+
+vec3 depthToSun(vec3 p, vec3 sun) {
+    float path = exitDistance(p, sun, ATMOSPHERE);
+    vec3 sum = vec3(0.0);
+    const int steps = 8;
+    for (int i = 0; i < steps; ++i) {
+        // Steps are denser near the surface where the air is thicker.
+        float a = float(i) / float(steps), b = float(i + 1) / float(steps);
+        a *= a; b *= b;
+        vec3 q = p + sun * path * 0.5 * (a + b);
+        sum += densities(max(length(q) - PLANET, 0.0)) * path * (b - a);
+    }
+    return sum;
+}
+
+vec3 atmosphere(vec3 dir, vec3 sun) {
+    vec3 origin = vec3(0.0, PLANET + 60.0, 0.0);
+    float path = exitDistance(origin, dir, ATMOSPHERE);
+    float mu = dot(dir, sun);
+    float phaseR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+    const float g = 0.78;
+    float phaseM = 3.0 / (8.0 * PI) * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
+    vec3 depth = vec3(0.0), sumR = vec3(0.0), sumM = vec3(0.0), multiple = vec3(0.0);
+    const int steps = 20;
+    for (int i = 0; i < steps; ++i) {
+        float a = float(i) / float(steps), b = float(i + 1) / float(steps);
+        a *= a; b *= b;
+        vec3 p = origin + dir * path * 0.5 * (a + b);
+        vec3 d = densities(max(length(p) - PLANET, 0.0)) * path * (b - a);
+        depth += d;
+        vec3 light = exp(-extinction(depth + depthToSun(p, sun)));
+        sumR += light * d.x;
+        sumM += light * d.y;
+        // Multiple scattering: almost isotropic and poor in sun colour.
+        multiple += exp(-extinction(depth) * 0.7) * d.x;
+    }
+    return 21.0 * (sumR * RAYLEIGH * phaseR + sumM * MIE * phaseM + multiple * RAYLEIGH * 0.022);
+}
+
+float cumulus(vec2 p) {
+    vec2 warp = vec2(fbm(p * 0.9, 4096, 3, 0.5, 71U), fbm(p * 0.9 + 31.0, 4096, 3, 0.5, 72U));
+    float shape = fbm(p + warp * 0.9, 4096, 6, 0.52, 11U) + 0.5;
+    float cover = 0.12 * fbm(p * 0.23 + 7.0, 4096, 2, 0.5, 19U);
+    return smoothstep(0.57 - cover, 0.92 - cover, shape);
+}
+float cirrus(vec2 p) {
+    vec2 q = vec2(p.x * 0.35 + p.y * 0.12, p.y * 1.3 - p.x * 0.3);
+    q += 0.8 * vec2(fbm(q * 0.6, 4096, 3, 0.5, 41U), fbm(q * 0.6 + 9.0, 4096, 3, 0.5, 42U));
+    return smoothstep(0.42, 1.05, ridged(q * 0.8, 4096, 5, 43U)) * smoothstep(-0.1, 0.35, fbm(p * 0.35 + 3.0, 4096, 3, 0.5, 44U));
+}
+
+void main() {
+    int size = int(options.x), face = int(options.y);
+    vec2 st = (vec2(gl_GlobalInvocationID.xy) + 0.5) / float(size) * 2.0 - 1.0;
+    vec3 dir = normalize(faceDirection(face, st)), sun = sunDirection.xyz;
+
+    vec3 skyDir = normalize(vec3(dir.x, max(dir.y, 0.003), dir.z));
+    vec3 color = atmosphere(skyDir, sun);
+    float clear = 1.0;
+
+    if (dir.y > 0.0) {
+        float mu = dot(dir, sun);
+        vec3 sunLight = exp(-extinction(depthToSun(vec3(0.0, PLANET + 1500.0, 0.0), sun))) * 21.0;
+        vec3 zenith = atmosphere(vec3(0.0, 1.0, 0.0), sun);
+        float forward = pow(clamp(mu * 0.5 + 0.5, 0.0, 1.0), 24.0);
+
+        // Upper layer: thin cirrus, translucent against the sun.
+        vec2 high = dir.xz / (dir.y + 0.10) * 1.7;
+        float veil = cirrus(high) * smoothstep(0.02, 0.16, dir.y) * 0.62;
+        vec3 veilColor = sunLight * (0.055 + 0.30 * forward) + zenith * 1.1;
+        color = mix(color, veilColor, veil);
+        clear *= 1.0 - veil * 0.7;
+
+        // Lower layer: cumulus banks near the horizon, self-shadowing by samples towards the sun.
+        vec2 low = dir.xz / (dir.y + 0.055) * 0.85 + vec2(3.7, 11.3);
+        float density = cumulus(low) * smoothstep(0.012, 0.07, dir.y) * (1.0 - smoothstep(0.30, 0.62, dir.y));
+        if (density > 0.001) {
+            vec2 toward = normalize(sun.xz) * 0.16;
+            float shade = 0.0;
+            for (int i = 1; i <= 4; ++i) shade += cumulus(low + toward * float(i) * 0.75) * 0.25;
+            float lit = exp(-shade * 2.3 - density * 0.5);
+            float silver = pow(1.0 - density, 3.0) * forward;
+            vec3 cloud = sunLight * (0.115 * lit + 0.42 * silver) + zenith * (0.95 + 0.35 * dir.y) + color * 0.16;
+            float alpha = 1.0 - exp(-density * 3.4);
+            // Distant clouds sink into the haze.
+            float haze = 1.0 - exp(-0.030 / max(dir.y, 0.01));
+            color = mix(color, mix(cloud, color, haze), alpha);
+            clear *= 1.0 - alpha;
+        }
+    } else {
+        // Lower hemisphere: dark warm ground for the diffuse light from below.
+        vec3 ground = vec3(0.20, 0.18, 0.13) * (atmosphere(vec3(0.0, 1.0, 0.0), sun) * 1.4 + 0.5);
+        color = mix(color, ground, smoothstep(0.0, -0.06, dir.y));
+        clear = 0.0;
+    }
+    imageStore(target, ivec3(gl_GlobalInvocationID.xy, face), vec4(max(color, 0.0), clear));
+}

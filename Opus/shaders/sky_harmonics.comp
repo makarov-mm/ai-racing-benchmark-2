@@ -1,0 +1,55 @@
+#version 460
+// Projection of the sky onto second-order spherical harmonics convolved with the cosine: diffuse light E/pi.
+layout(local_size_x = 1) in;
+layout(set = 1, binding = 0) uniform samplerCube source;
+layout(set = 1, binding = 8, std430) buffer SkyBlock {
+    vec4 harmonics[9];
+    vec4 exposure;
+};
+layout(push_constant) uniform Push { vec4 options; };
+
+const float PI = 3.14159265;
+const int SIZE = 32;
+
+vec3 faceDirection(int face, vec2 st) {
+    switch (face) {
+        case 0: return vec3(1.0, -st.y, -st.x);
+        case 1: return vec3(-1.0, -st.y, st.x);
+        case 2: return vec3(st.x, 1.0, st.y);
+        case 3: return vec3(st.x, -1.0, -st.y);
+        case 4: return vec3(st.x, -st.y, 1.0);
+        default: return vec3(-st.x, -st.y, -1.0);
+    }
+}
+
+void main() {
+    vec3 c[9];
+    for (int i = 0; i < 9; ++i) c[i] = vec3(0.0);
+    float level = log2(float(textureSize(source, 0).x) / float(SIZE));
+    float total = 0.0;
+    for (int face = 0; face < 6; ++face)
+        for (int y = 0; y < SIZE; ++y)
+            for (int x = 0; x < SIZE; ++x) {
+                vec2 st = (vec2(x, y) + 0.5) / float(SIZE) * 2.0 - 1.0;
+                float r2 = 1.0 + dot(st, st);
+                float w = 1.0 / (r2 * sqrt(r2));
+                vec3 d = normalize(faceDirection(face, st));
+                vec3 L = textureLod(source, d, level).rgb * w;
+                total += w;
+                c[0] += L * 0.282095;
+                c[1] += L * 0.488603 * d.y;
+                c[2] += L * 0.488603 * d.z;
+                c[3] += L * 0.488603 * d.x;
+                c[4] += L * 1.092548 * d.x * d.y;
+                c[5] += L * 1.092548 * d.y * d.z;
+                c[6] += L * 0.315392 * (3.0 * d.z * d.z - 1.0);
+                c[7] += L * 1.092548 * d.x * d.z;
+                c[8] += L * 0.546274 * (d.x * d.x - d.y * d.y);
+            }
+    float scale = 4.0 * PI / total;
+    // Coefficients of the cosine lobe (pi, 2pi/3, pi/4), basis normalisation and division by pi.
+    const float band[9] = float[9](1.0, 2.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 0.25, 0.25, 0.25, 0.25, 0.25);
+    const float basis[9] = float[9](0.282095, 0.488603, 0.488603, 0.488603, 1.092548, 1.092548, 0.315392, 1.092548, 0.546274);
+    for (int i = 0; i < 9; ++i) harmonics[i] = vec4(c[i] * scale * band[i] * basis[i], 0.0);
+    exposure = vec4(options.x, 0.0, 0.0, 0.0);
+}

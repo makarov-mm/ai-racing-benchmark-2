@@ -1,0 +1,21 @@
+# Build output and intermediate files
+/bin/
+/build/
+/.vs/
+*.user
+*.suo
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.spv
+
+# Local results: captures, benchmark tables, logs
+/results/
+*.log
+*.csv
+*.bmp
+
+# Reference pack of the brief
+/References/
+/Gallery.html

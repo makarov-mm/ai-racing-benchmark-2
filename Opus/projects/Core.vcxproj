@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{9E2E2FE9-CA6C-5607-952A-30BF26BE2212}</ProjectGuid>
+    <RootNamespace>kromka</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Debug'">true</UseDebugLibraries>
+    <WholeProgramOptimization Condition="'$(Configuration)' == 'Release'">true</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="Common.props" />
+  </ImportGroup>
+  <PropertyGroup>
+    <OutDir>$(RootDir)build\lib\$(Platform)\$(Configuration)\</OutDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ClCompile Include="..\src\core\log.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\track\collision_world.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\track\ground_mesh.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\track\track.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\track\water.cpp">
+      <Optimization Condition="'$(Configuration)' == 'Debug'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)' == 'Debug'">Default</BasicRuntimeChecks>
+    </ClCompile>
+    <ClCompile Include="..\src\sim\ai_driver.cpp" />
+    <ClCompile Include="..\src\sim\autopilot.cpp" />
+    <ClCompile Include="..\src\sim\car_contacts.cpp" />
+    <ClCompile Include="..\src\sim\race.cpp" />
+    <ClCompile Include="..\src\sim\racing_plan.cpp" />
+    <ClCompile Include="..\src\sim\simulation.cpp" />
+    <ClCompile Include="..\src\sim\standings.cpp" />
+    <ClCompile Include="..\src\sim\vehicle.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\core\log.hpp" />
+    <ClInclude Include="..\src\core\math.hpp" />
+    <ClInclude Include="..\src\core\parallel.hpp" />
+    <ClInclude Include="..\src\core\random.hpp" />
+    <ClInclude Include="..\src\track\collision_world.hpp" />
+    <ClInclude Include="..\src\track\ground_mesh.hpp" />
+    <ClInclude Include="..\src\track\track.hpp" />
+    <ClInclude Include="..\src\track\water.hpp" />
+    <ClInclude Include="..\src\sim\ai_driver.hpp" />
+    <ClInclude Include="..\src\sim\autopilot.hpp" />
+    <ClInclude Include="..\src\sim\car_contacts.hpp" />
+    <ClInclude Include="..\src\sim\car_models.hpp" />
+    <ClInclude Include="..\src\sim\driver_profile.hpp" />
+    <ClInclude Include="..\src\sim\race.hpp" />
+    <ClInclude Include="..\src\sim\racing_plan.hpp" />
+    <ClInclude Include="..\src\sim\simulation.hpp" />
+    <ClInclude Include="..\src\sim\standings.hpp" />
+    <ClInclude Include="..\src\sim\vehicle.hpp" />
+    <ClInclude Include="..\src\sim\vehicle_config.hpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

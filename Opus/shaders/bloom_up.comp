@@ -1,0 +1,20 @@
+#version 460
+// 3x3 tent upsampling that accumulates the wider levels.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 0) uniform sampler2D wide;
+layout(set = 1, binding = 1) uniform sampler2D sharp;
+layout(set = 1, binding = 6, rgba16f) writeonly uniform image2D target;
+layout(push_constant) uniform Push { vec4 options; };  // x is the share of the wide level
+
+void main() {
+    ivec2 size = imageSize(target), pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size))) return;
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size), t = 1.0 / vec2(textureSize(wide, 0));
+    vec3 sum = textureLod(wide, uv, 0.0).rgb * 4.0;
+    for (int i = 0; i < 4; ++i) {
+        vec2 d = vec2((i & 1) == 0 ? -1.0 : 1.0, (i & 2) == 0 ? -1.0 : 1.0);
+        sum += textureLod(wide, uv + t * d, 0.0).rgb;
+        sum += textureLod(wide, uv + t * (i < 2 ? vec2(d.x, 0.0) : vec2(0.0, d.x)), 0.0).rgb * 2.0;
+    }
+    imageStore(target, pixel, vec4(mix(textureLod(sharp, uv, 0.0).rgb, sum / 16.0, options.x), 1.0));
+}

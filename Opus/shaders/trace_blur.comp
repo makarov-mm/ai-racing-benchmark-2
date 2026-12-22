@@ -1,0 +1,24 @@
+#version 460
+// Blurred levels of the traced buffer for the rough base coat: only points of car bodies count, neighbours without one do not darken them.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 1, binding = 0) uniform sampler2D source;
+layout(set = 1, binding = 6, rgba16f) uniform writeonly image2D target;
+layout(push_constant) uniform PushBlock { vec4 options; };  // x is 1 for the first level, whose source is not yet weighted
+
+void main() {
+    ivec2 size = imageSize(target), p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, size))) return;
+    vec4 sum = vec4(0.0);
+    if (options.x > 0.5) {
+        ivec2 last = textureSize(source, 0) - 1;
+        for (int i = 0; i < 4; ++i) {
+            vec4 c = texelFetch(source, min(p * 2 + ivec2(i & 1, i >> 1), last), 0);
+            sum += vec4(c.rgb * c.a, c.a);
+        }
+    } else {
+        vec2 uv = (vec2(p) + 0.5) / vec2(size), texel = 1.0 / vec2(textureSize(source, 0));
+        for (int i = 0; i < 4; ++i) sum += textureLod(source, uv + (vec2(i & 1, i >> 1) * 2.0 - 1.0) * texel, 0.0);
+    }
+    imageStore(target, p, sum * 0.25);
+}

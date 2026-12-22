@@ -1,0 +1,51 @@
+#version 460
+// Contact occlusion: neighbouring scene points are compared with the tangent plane.
+// A plane does not occlude itself at any viewing angle, so the road shows no bands.
+#extension GL_GOOGLE_include_directive : require
+#include "scene.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 0) uniform sampler2D depthSource;
+layout(set = 1, binding = 6, rgba8) writeonly uniform image2D target;
+
+ivec2 fullSize;
+
+vec3 positionAt(ivec2 texel) {
+    texel = clamp(texel, ivec2(0), fullSize - 1);
+    float z = view.cameraPosition.w / max(texelFetch(depthSource, texel, 0).r, 1e-6);
+    vec2 ndc = (vec2(texel) + 0.5) / vec2(fullSize) * 2.0 - 1.0;
+    return vec3(ndc.x * view.cameraRight.w * view.cameraForward.w * z, -ndc.y * view.cameraForward.w * z, -z);
+}
+
+void main() {
+    ivec2 size = imageSize(target), pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size))) return;
+    fullSize = textureSize(depthSource, 0);
+    ivec2 texel = pixel * fullSize / size;
+    vec3 p = positionAt(texel);
+    if (-p.z > 220.0) {
+        imageStore(target, pixel, vec4(1.0));
+        return;
+    }
+    // Normal from the smaller of two differences: silhouettes do not tip over.
+    vec3 r = positionAt(texel + ivec2(1, 0)) - p, l = p - positionAt(texel - ivec2(1, 0));
+    vec3 u = positionAt(texel - ivec2(0, 1)) - p, d = p - positionAt(texel + ivec2(0, 1));
+    vec3 n = normalize(cross(abs(r.z) < abs(l.z) ? r : l, abs(u.z) < abs(d.z) ? u : d));
+
+    float radius = mix(0.60, 2.2, smoothstep(6.0, 90.0, -p.z)), radius2 = radius * radius;
+    float reach = min(radius / (-p.z * view.cameraForward.w) * 0.5 * float(fullSize.y), 0.22 * float(fullSize.y));  // radius on the screen, pixels
+    // The rotation and shift of the spiral alternate over a 4x4 square, a blur of the same size removes them completely.
+    int cell = (pixel.x & 3) + 4 * (pixel.y & 3);
+    const int order[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+    float phase = (float(order[cell]) + 0.5) / 16.0, spin = phase * 2.0 * PI, bias = 0.006 + 0.0012 * -p.z;
+    float occlusion = 0.0;
+    const int count = 14;
+    for (int i = 0; i < count; ++i) {
+        float t = (float(i) + phase) / float(count), angle = float(i) * 2.39996323 + spin;
+        vec3 between = positionAt(texel + ivec2(round(vec2(cos(angle), sin(angle)) * (1.5 + reach * t * t)))) - p;
+        float d2 = dot(between, between), window = max(1.0 - d2 / radius2, 0.0);
+        occlusion += window * window * max(dot(between, n) - bias, 0.0) / (sqrt(d2) + 0.01);
+    }
+    float ao = clamp(1.0 - occlusion / float(count) * 2.6, 0.0, 1.0);
+    imageStore(target, pixel, vec4(ao));
+}

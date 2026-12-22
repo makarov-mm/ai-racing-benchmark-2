@@ -1,0 +1,14 @@
+#version 460
+// Seamless map of four independent noises: large blotches, tints, wear.
+#extension GL_GOOGLE_include_directive : require
+#include "noise.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 6, rgba8) writeonly uniform image2D target;
+
+void main() {
+    vec2 p = (vec2(gl_GlobalInvocationID.xy) + 0.5) / vec2(imageSize(target));
+    vec4 v;
+    for (int i = 0; i < 4; ++i) v[i] = 0.5 + 1.15 * fbm(p * 6.0, 6, 6, 0.55, 700U + uint(i) * 977U);
+    imageStore(target, ivec2(gl_GlobalInvocationID.xy), clamp(v, 0.0, 1.0));
+}

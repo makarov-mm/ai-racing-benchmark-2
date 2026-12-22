@@ -1,0 +1,56 @@
+#version 460
+// Prefiltering of a cube map with the GGX distribution for the roughness levels.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 0) uniform samplerCube source;
+layout(set = 1, binding = 6, rgba16f) writeonly uniform image2DArray target;
+layout(push_constant) uniform Push {
+    vec4 options;  // side, face list (three bits per number), roughness, sample count
+    vec4 limits;   // sample brightness limit
+};
+
+const float PI = 3.14159265;
+
+vec3 faceDirection(int face, vec2 st) {
+    switch (face) {
+        case 0: return vec3(1.0, -st.y, -st.x);
+        case 1: return vec3(-1.0, -st.y, st.x);
+        case 2: return vec3(st.x, 1.0, st.y);
+        case 3: return vec3(st.x, -1.0, -st.y);
+        case 4: return vec3(st.x, -st.y, 1.0);
+        default: return vec3(-st.x, -st.y, -1.0);
+    }
+}
+
+float radicalInverse(uint bits) { return float(bitfieldReverse(bits)) * 2.3283064365386963e-10; }
+
+void main() {
+    int size = int(options.x), face = int((uint(options.y) >> (3u * gl_WorkGroupID.z)) & 7u);
+    float roughness = options.z;
+    uint count = uint(options.w);
+    vec2 st = (vec2(gl_GlobalInvocationID.xy) + 0.5) / float(size) * 2.0 - 1.0;
+    vec3 n = normalize(faceDirection(face, st));
+    vec3 up = abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 t = normalize(cross(up, n)), b = cross(n, t);
+    float a = roughness * roughness, a2 = a * a;
+    float sourceSize = float(textureSize(source, 0).x);
+    float texelAngle = 4.0 * PI / (6.0 * sourceSize * sourceSize);
+    vec4 sum = vec4(0.0);
+    float weight = 0.0;
+    for (uint i = 0u; i < count; ++i) {
+        vec2 u = vec2((float(i) + 0.5) / float(count), radicalInverse(i));
+        float phi = 2.0 * PI * u.x, cosine2 = clamp((1.0 - u.y) / (1.0 + (a2 - 1.0) * u.y), 0.0, 1.0), cosine = sqrt(cosine2), sine = sqrt(1.0 - cosine2);
+        vec3 h = t * (cos(phi) * sine) + b * (sin(phi) * sine) + n * cosine;
+        vec3 l = 2.0 * dot(n, h) * h - n;
+        float nl = dot(n, l);
+        if (nl <= 0.0) continue;
+        // The level is chosen by the solid angle of a sample: few samples do not produce fireflies.
+        float spread = max(cosine2 * (a2 - 1.0) + 1.0, 1e-7), d = a2 / (PI * spread * spread);
+        float sampleAngle = 1.0 / (float(count) * d * 0.25 + 1e-4);
+        float level = max(0.5 * log2(sampleAngle / texelAngle) + 0.5, 0.0);
+        vec4 value = textureLod(source, l, level);
+        value.rgb = min(value.rgb, vec3(limits.x));
+        sum += value * nl;
+        weight += nl;
+    }
+    imageStore(target, ivec3(gl_GlobalInvocationID.xy, face), sum / max(weight, 1e-4));
+}
