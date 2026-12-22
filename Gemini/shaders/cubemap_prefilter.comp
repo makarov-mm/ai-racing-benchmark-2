@@ -1,0 +1,84 @@
+#version 460
+// ============================================================================
+// Prefilters Dynamic Car Environment Cubemap Mip Levels (1..5) for Roughness
+// Matches Khronos Vulkan 1.3 Cubemap Face Selection Table 16.5.4
+// ============================================================================
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform samplerCube uSrcCube;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2DArray uDstMipCube;
+
+layout(push_constant) uniform PrefilterPush {
+    float roughness;
+    float srcMip;
+    int   dstSize;
+    int   faceMask; // Bitmask of faces to filter (0x3F = all 6 faces)
+} pc;
+
+const float PI = 3.14159265359;
+
+vec3 cubeTexelToWorldDir(int face, vec2 uv) {
+    // uv in [0, 1] -> sc, tc in [-1, 1]
+    float sc = uv.x * 2.0 - 1.0;
+    float tc = uv.y * 2.0 - 1.0;
+    if (face == 0) return normalize(vec3( 1.0, -tc, -sc)); // +X
+    if (face == 1) return normalize(vec3(-1.0, -tc,  sc)); // -X
+    if (face == 2) return normalize(vec3(  sc, 1.0,  tc)); // +Y
+    if (face == 3) return normalize(vec3(  sc,-1.0, -tc)); // -Y
+    if (face == 4) return normalize(vec3(  sc, -tc, 1.0)); // +Z
+    return                normalize(vec3( -sc, -tc,-1.0)); // -Z
+}
+
+vec2 hammersley(uint i, uint N) {
+    uint bits = (i << 16u) | (i >> 16u);
+    bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
+    bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
+    bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
+    bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
+    float rdi = float(bits) * 2.3283064365386963e-10;
+    return vec2(float(i) / float(N), rdi);
+}
+
+vec3 importanceSampleGGX(vec2 Xi, vec3 N, float roughness) {
+    float a = roughness * roughness;
+    float phi = 2.0 * PI * Xi.x;
+    float cosTheta = sqrt((1.0 - Xi.y) / (1.0 + (a * a - 1.0) * Xi.y));
+    float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+
+    vec3 Hlocal = vec3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+    vec3 up = abs(N.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    vec3 tangent = normalize(cross(up, N));
+    vec3 bitangent = cross(N, tangent);
+    return normalize(tangent * Hlocal.x + bitangent * Hlocal.y + N * Hlocal.z);
+}
+
+void main() {
+    ivec3 gid = ivec3(gl_GlobalInvocationID);
+    if (gid.x >= pc.dstSize || gid.y >= pc.dstSize || gid.z >= 6) return;
+    if ((pc.faceMask & (1 << gid.z)) == 0) return;
+
+    vec2 uv = (vec2(gid.xy) + 0.5) / float(pc.dstSize);
+    vec3 N = cubeTexelToWorldDir(gid.z, uv);
+    vec3 V = N;
+
+    const uint kSampleCount = 20u;
+    vec3 prefiltered = vec3(0.0);
+    float totalWeight = 0.0;
+
+    for (uint i = 0u; i < kSampleCount; ++i) {
+        vec2 Xi = hammersley(i, kSampleCount);
+        vec3 H  = importanceSampleGGX(Xi, N, pc.roughness);
+        vec3 L  = normalize(2.0 * dot(V, H) * H - V);
+        float NdotL = max(dot(N, L), 0.0);
+        if (NdotL > 0.0) {
+            // Clamp extreme single-texel fireflies during prefilter
+            vec3 c = min(textureLod(uSrcCube, L, pc.srcMip).rgb, vec3(32.0));
+            prefiltered += c * NdotL;
+            totalWeight += NdotL;
+        }
+    }
+
+    prefiltered /= max(totalWeight, 0.0001);
+    imageStore(uDstMipCube, gid, vec4(prefiltered, 1.0));
+}

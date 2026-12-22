@@ -1,0 +1,103 @@
+#version 460
+// ============================================================================
+// GPU-Driven Temporal Auto-Exposure + 16-Sample Depth Solar Flare Visibility
+// ZERO synchronous CPU readback! Updates persistent device-local SSBO directly.
+// ============================================================================
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uHdrScene;
+layout(set = 0, binding = 1) uniform sampler2D uSceneDepth;
+
+layout(set = 0, binding = 2, std430) buffer ExposureFlareState {
+    float adaptedExposure;
+    float smoothedSunVis;
+    float lastAvgLum;
+    float initializedFlag;
+} stateBuf;
+
+layout(push_constant) uniform ExposurePush {
+    vec4 sunScreenParams; // xy = sunScreenUV, z = sunInFront (>0 if in front), w = sunDiscRadiusUV
+    vec4 timeParams;      // x = dt, y = aspect, z = resetImmediate (1 on first frame/teleport), w = keyValue
+} pc;
+
+shared float sLogLum[64];
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+
+    // 1. 8x8 center-weighted HDR scene luminance sampling across [0.12 .. 0.88]
+    uint gx = tid & 7u;
+    uint gy = tid >> 3u;
+    vec2 uv = vec2(0.12 + 0.76 * (float(gx) + 0.5) / 8.0,
+                   0.14 + 0.72 * (float(gy) + 0.5) / 8.0);
+    vec3 hdr = textureLod(uHdrScene, uv, 0.0).rgb;
+    float lum = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
+    // Weight center road view slightly higher than top sky edge
+    float centerWeight = 1.25 - 0.5 * length(uv - vec2(0.5, 0.55));
+    sLogLum[tid] = log(clamp(lum, 0.03, 18.0)) * centerWeight;
+    barrier();
+
+    for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) {
+            sLogLum[tid] += sLogLum[tid + stride];
+        }
+        barrier();
+    }
+
+    if (tid == 0u) {
+        float avgLogLum = sLogLum[0] / 64.0;
+        float avgLum = exp(avgLogLum);
+        // Smooth natural auto-exposure range: brightens inside dark covered gallery, settles cleanly in golden sun!
+        float targetExposure = clamp(pc.timeParams.w / max(avgLum, 0.05), 0.62, 1.85);
+
+        // 2. Multi-sample Depth Occlusion around Sun Disc (16 taps, 0 CPU readback!)
+        float rawSunVis = 0.0;
+        vec2 sunUv = pc.sunScreenParams.xy;
+        if (pc.sunScreenParams.z > 0.0 &&
+            sunUv.x > -0.08 && sunUv.x < 1.08 &&
+            sunUv.y > -0.08 && sunUv.y < 1.08)
+        {
+            const vec2 discOffsets[16] = vec2[](
+                vec2( 0.00,  0.00), vec2( 0.45,  0.00), vec2(-0.45,  0.00), vec2( 0.00,  0.45),
+                vec2( 0.00, -0.45), vec2( 0.32,  0.32), vec2(-0.32,  0.32), vec2( 0.32, -0.32),
+                vec2(-0.32, -0.32), vec2( 0.90,  0.15), vec2(-0.90, -0.15), vec2( 0.15,  0.90),
+                vec2(-0.15, -0.90), vec2( 0.68, -0.68), vec2(-0.68,  0.68), vec2( 0.72,  0.62)
+            );
+            float rUv = pc.sunScreenParams.w;
+            vec2 radVec = vec2(rUv / max(pc.timeParams.y, 0.1), rUv);
+            float unoccluded = 0.0;
+            float validTaps  = 0.0;
+
+            for (int i = 0; i < 16; ++i) {
+                vec2 sUv = sunUv + discOffsets[i] * radVec;
+                if (sUv.x >= 0.0 && sUv.x <= 1.0 && sUv.y >= 0.0 && sUv.y <= 1.0) {
+                    float d = textureLod(uSceneDepth, sUv, 0.0).r;
+                    // Sky dome sits at z = 1.0; any geometry (mountains, pines, arch, gallery roof, car) has d < 0.99985
+                    unoccluded += (d >= 0.99985) ? 1.0 : 0.0;
+                    validTaps  += 1.0;
+                }
+            }
+            float skyFrac = (validTaps > 0.0) ? (unoccluded / validTaps) : 0.0;
+
+            // Smooth screen-edge fade so lens flare gently vanishes as sun exits viewport
+            float edgeX = smoothstep(-0.05, 0.14, sunUv.x) * (1.0 - smoothstep(0.86, 1.05, sunUv.x));
+            float edgeY = smoothstep(-0.05, 0.14, sunUv.y) * (1.0 - smoothstep(0.86, 1.05, sunUv.y));
+            rawSunVis = skyFrac * edgeX * edgeY;
+        }
+
+        float dt = clamp(pc.timeParams.x, 0.0, 0.1);
+        if (stateBuf.initializedFlag < 0.5 || pc.timeParams.z > 0.5) {
+            stateBuf.adaptedExposure = targetExposure;
+            stateBuf.smoothedSunVis  = rawSunVis;
+            stateBuf.lastAvgLum      = avgLum;
+            stateBuf.initializedFlag = 1.0;
+        } else {
+            // Asymmetric human-eye adaptation: slightly quicker adapting to bright exit than dark entry
+            float expSpeed = (targetExposure < stateBuf.adaptedExposure) ? 2.8 : 1.7;
+            stateBuf.adaptedExposure = mix(stateBuf.adaptedExposure, targetExposure, 1.0 - exp(-dt * expSpeed));
+            stateBuf.smoothedSunVis  = mix(stateBuf.smoothedSunVis,  rawSunVis,      1.0 - exp(-dt * 15.0));
+            stateBuf.lastAvgLum      = avgLum;
+        }
+    }
+}

@@ -1,0 +1,22 @@
+# Build & Binary Outputs
+bin/
+build/
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.VC.opendb
+
+# Runtime Records, Logs & Benchmark Outputs
+*.dat
+*.csv
+*_summary.txt
+validation_report.txt
+vulkan_validation_log.txt
+boot_trace.txt
+
+# Evaluation Captures & Reference Materials
+Results/
+References/
+Gallery.html
+Prompt.md

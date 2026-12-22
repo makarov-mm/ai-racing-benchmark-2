@@ -1,0 +1,158 @@
+#version 460
+
+// ============================================================================
+// Costa Veloce — Depth- & Normal-Aware RT Reflection Reconstruction & Composite
+// - Upsamples half-res inline ray-query reflections to native full resolution
+//   preserving sharp nearby car silhouettes in still water & clearcoat
+// - Virtual-point temporal reprojection with neighborhood variance clamping,
+//   instant moving-car ghost rejection, and full history reset on cuts/resets
+// - Energy-conserving additive composite directly into resolved linear HDR
+// ============================================================================
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform image2D uHdrSceneImg;
+layout(set = 0, binding = 1) uniform sampler2D uRtRawHalf;
+layout(set = 0, binding = 2) uniform sampler2D uReflGuide;
+layout(set = 0, binding = 3) uniform sampler2D uSceneDepth;
+layout(set = 0, binding = 4) uniform sampler2D uRtHistoryPrev;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D uRtHistoryNext;
+
+layout(push_constant) uniform RtReconstructPush {
+    mat4  invViewProj;
+    mat4  prevViewProj;
+    vec4  camPosAndReset; // xyz = cameraPos, w = resetHistoryFlag (1.0 = clear history)
+    ivec4 resParams;      // x = fullW, y = fullH, z = halfW, w = halfH
+} pc;
+
+vec3 reconstructWorldPos(ivec2 fullPx, float depth) {
+    vec2 uv = (vec2(fullPx) + 0.5) / vec2(pc.resParams.xy);
+    vec4 clip = vec4(uv * 2.0 - 1.0, depth, 1.0);
+    vec4 worldH = pc.invViewProj * clip;
+    return worldH.xyz / max(worldH.w, 1e-6);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= pc.resParams.x || gid.y >= pc.resParams.y) return;
+
+    vec4 guide = texelFetch(uReflGuide, gid, 0);
+    if (guide.w <= 0.0) {
+        imageStore(uRtHistoryNext, gid, vec4(0.0));
+        return;
+    }
+
+    float reflWeight = length(guide.xyz);
+    if (reflWeight < 0.004) {
+        imageStore(uRtHistoryNext, gid, vec4(0.0));
+        return;
+    }
+
+    float centerDepth = texelFetch(uSceneDepth, gid, 0).r;
+    if (centerDepth >= 0.9999) {
+        imageStore(uRtHistoryNext, gid, vec4(0.0));
+        return;
+    }
+
+    vec3  N         = guide.xyz / reflWeight;
+    float roughness = clamp(guide.w, 0.02, 0.55);
+    vec3  worldPos  = reconstructWorldPos(gid, centerDepth);
+
+    // 1. Depth- & Normal-Aware 3x3 Half-Res Bilateral Filter
+    //    Sharp puddles & clearcoat (roughness < 0.06) use a tight kernel to preserve crisp rival silhouettes!
+    ivec2 centerHalf = clamp(gid / 2, ivec2(0), pc.resParams.zw - ivec2(1));
+    float spatialSigma = (roughness < 0.065) ? 0.82 : (0.95 + roughness * 3.2);
+    float invTwoSigma2 = 1.0 / (2.0 * spatialSigma * spatialSigma);
+
+    vec3  sumCol     = vec3(0.0);
+    float sumHitDist = 0.0;
+    float sumW       = 0.0;
+    vec3  nbMin      = vec3(1e6);
+    vec3  nbMax      = vec3(-1e6);
+    bool  anyMovingCarHit = false;
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            ivec2 hp = clamp(centerHalf + ivec2(dx, dy), ivec2(0), pc.resParams.zw - ivec2(1));
+            vec4 raw = texelFetch(uRtRawHalf, hp, 0);
+            if (abs(raw.a) < 1e-4) continue;
+
+            ivec2 sampleFullPx = min(hp * 2, pc.resParams.xy - ivec2(1));
+            vec4  sGuide       = texelFetch(uReflGuide, sampleFullPx, 0);
+            float sWeight      = length(sGuide.xyz);
+            if (sGuide.w <= 0.0 || sWeight < 0.003) continue;
+
+            vec3  sN     = sGuide.xyz / sWeight;
+            float sDepth = texelFetch(uSceneDepth, sampleFullPx, 0).r;
+            vec3  sWorld = reconstructWorldPos(sampleFullPx, sDepth);
+
+            float planeDist = abs(dot(N, sWorld - worldPos));
+            float wDepth    = exp(-planeDist * 16.0);
+            float wNorm     = pow(max(dot(N, sN), 0.0), 28.0);
+
+            vec2  pxDelta   = (vec2(hp) + 0.5) * 2.0 - (vec2(gid) + 0.5);
+            float wSpatial  = exp(-dot(pxDelta, pxDelta) * invTwoSigma2);
+            float wRough    = exp(-abs(roughness - sGuide.w) * 8.0);
+
+            float w = wDepth * wNorm * wSpatial * wRough;
+            if (w > 1e-5) {
+                sumCol     += raw.rgb * w;
+                sumHitDist += abs(raw.a) * w;
+                sumW       += w;
+                nbMin       = min(nbMin, raw.rgb);
+                nbMax       = max(nbMax, raw.rgb);
+                if (raw.a < 0.0) anyMovingCarHit = true;
+            }
+        }
+    }
+
+    if (sumW <= 1e-5) {
+        // Fallback directly to nearest half-res sample if on a 1-pixel razor edge
+        vec4 rawCenter = texelFetch(uRtRawHalf, centerHalf, 0);
+        if (abs(rawCenter.a) < 1e-4) {
+            imageStore(uRtHistoryNext, gid, vec4(0.0));
+            return;
+        }
+        sumCol          = rawCenter.rgb;
+        sumHitDist      = abs(rawCenter.a);
+        sumW            = 1.0;
+        nbMin           = rawCenter.rgb;
+        nbMax           = rawCenter.rgb;
+        anyMovingCarHit = (rawCenter.a < 0.0);
+    }
+
+    vec3  currRefl = sumCol / sumW;
+    float hitDist  = sumHitDist / sumW;
+
+    // 2. Virtual-Reflected-Point Temporal Reprojection with Moving-Car Anti-Ghosting
+    vec3 finalRefl = currRefl;
+    if (pc.camPosAndReset.w < 0.5) {
+        vec3 V = normalize(pc.camPosAndReset.xyz - worldPos);
+        vec3 R = reflect(-V, N);
+        vec3 virtualWorld = worldPos + R * clamp(hitDist, 0.20, 180.0);
+
+        vec4 prevClip = pc.prevViewProj * vec4(virtualWorld, 1.0);
+        if (prevClip.w > 0.05) {
+            vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+            if (prevUv.x >= 0.004 && prevUv.x <= 0.996 && prevUv.y >= 0.004 && prevUv.y <= 0.996) {
+                vec4 hist = textureLod(uRtHistoryPrev, prevUv, 0.0);
+                if (hist.a > 0.5) {
+                    vec3 margin = max(vec3(0.06), (nbMax - nbMin) * 0.25);
+                    vec3 clampedHist = clamp(hist.rgb, nbMin - margin, nbMax + margin);
+                    // Neighborhood-clamped blend rejects moving-car ghosting while keeping reflections smooth
+                    float histBlend = anyMovingCarHit
+                                    ? 0.30
+                                    : mix(0.45, 0.74, smoothstep(0.03, 0.25, roughness));
+                    finalRefl = mix(currRefl, clampedHist, histBlend);
+                }
+            }
+        }
+    }
+
+    imageStore(uRtHistoryNext, gid, vec4(finalRefl, 1.0));
+
+    // 3. Energy-Conserving Additive Composite onto Resolved Linear HDR Scene
+    vec4 baseHdr = imageLoad(uHdrSceneImg, gid);
+    baseHdr.rgb += finalRefl * clamp(reflWeight, 0.0, 0.98);
+    imageStore(uHdrSceneImg, gid, baseHdr);
+}
