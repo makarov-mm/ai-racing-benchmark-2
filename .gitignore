@@ -424,3 +424,41 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# Round 2 | native build products and generated shaders
+/*/[Bb]in/
+/*/[Oo]bj/
+/*/[Bb]uild/
+/*/[Oo]ut/
+*.spv
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.lib
+*.exp
+*.pipelinecache
+
+# Local runs, test captures and measurement data
+/*/[Rr]esults/
+/*/checks/
+/*/shots/
+/*/captures/
+/*/screenshots/
+/*/selftest/
+/*/tour/
+/*/benchmark/
+/*/benchmark*.csv
+/*/benchmark*.txt
+/*/record.txt
+/*/records.txt
+/*/records.dat
+/*/halcyon_ridge_records.txt
+/*/*.zip
+/*/*.mp4
+/*/*.bmp
+
+# Keep one shared benchmark kit at the repository root
+/*/References/
+/*/Prompt.md
+/*/Gallery.html
